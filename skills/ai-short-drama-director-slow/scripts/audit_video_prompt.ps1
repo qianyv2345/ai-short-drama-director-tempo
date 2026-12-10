@@ -67,6 +67,22 @@ function Add-Warning([string]$Message) {
     $warnings.Add($Message)
 }
 
+function Get-UnquotedDirections([string]$Text, [switch]$KeepQuotedDirection) {
+    # Spoken lines and the exact writing on a prop may themselves contain production language.
+    $quotes = '“[^”\r\n]*”|「[^」\r\n]*」|『[^』\r\n]*』|"[^"\r\n]*"'
+    if (-not $KeepQuotedDirection) { return [regex]::Replace($Text, $quotes, ' ') }
+    return [regex]::Replace($Text, $quotes, {
+        param($quote)
+        $cue = $Text.Substring(0, $quote.Index)
+        # A camera field may consist solely of a quoted instruction. That still describes
+        # generation directions; quoted prop copy and tagged source voices do not.
+        if ($cue -match '(?:^(?:画面|运镜|光影|整体画面|摄影机调度|绝对主体与物理动势|环境场与情绪光影|美学介质与底层渲染)[：:]|^【(?:场景|连续性限制)】|(?:遵循|遵照|按指令|执行指令)[：:]?)\s*$') {
+            return (' ' + $quote.Value.Substring(1,$quote.Length-2) + ' ')
+        }
+        return ' '
+    })
+}
+
 function Test-HalfSecond([double]$Value) {
     $scaled = $Value * 2.0
     return ([math]::Abs($scaled - [math]::Round($scaled)) -le 0.0001)
@@ -179,7 +195,7 @@ function Get-ShotDialogue([object]$ShotRecord) {
         $cue = $targetText.Substring($cursor, $quote.Index - $cursor)
         $cursor = $quote.Index + $quote.Length
         $tag = [regex]::Match($cue, '@(?<role>[\p{L}\p{N}·_.-]+)(?<delivery>[ \t]*(?:[（(][^）)\r\n]*[）)])?[ \t]*)$')
-        if (-not $tag.Success -and $ShotRecord.Format -ne 'FIVE_LINE' -and $cue -match '(?:可读文字|完整可读|字样|写着|标有)[：:\s]*$') { continue }
+        if (-not $tag.Success -and $ShotRecord.Format -ne 'FIVE_LINE' -and $cue -match '(?:可读文字|完整可读|字样|写着|标有|印着|印有|刻着|刻有|(?:屏幕|屏上)(?:上)?显示)[：:\s]*$') { continue }
         $kind = '对白'
         if ($tag.Success) {
             $typePrefix = [regex]::Match($cue.Substring(0, $tag.Index), '(?<kind>对白|OS|旁白|画外音|画外声)[：:][ \t]*$')
@@ -295,50 +311,36 @@ $stylePhysicalStatus = 'NOT_APPLICABLE'
 $timeGranularityStatus = 'NOT_APPLICABLE'
 $detectedFormats = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 
-$textObjectPattern = '标签|药瓶|屏幕|纸张|门牌|招牌|手机|电脑|通知|界面'
-$textStatePattern = '无可读文字|完整可读|部分可读|模糊不可辨|不可辨|不可读|磨损|字迹.*模糊|文字.*模糊|仅保留.*纹理|图形纹理'
-if ($promptBodyText -match $textObjectPattern) {
-    if ($promptBodyText -match $textStatePattern) {
+$directionLines = [regex]::Matches($promptBodyText, '(?m)^(?:【场景】|画面：|整体画面：|绝对主体与物理动势：|\d+(?:\.\d+)?-\d+(?:\.\d+)?秒(?:｜[^：:\r\n]+)?[：:])[^\r\n]*') |
+    ForEach-Object { Get-UnquotedDirections $_.Value }
+$textObjectPattern = '(?:读出|读清|看清|辨认|特写|对准)[^。；，\r\n]{0,8}(?:字迹|字样|标签|屏幕|门牌|招牌|通知)|(?:标签|屏幕|门牌|招牌|通知|纸条)(?:上)?(?:写着|印着|刻着|显示|的字)'
+$textStatePattern = '无可读文字|完整可读|部分可读|模糊不可辨|不可辨|不可读|看不清|磨损|字迹.*模糊|文字.*模糊|仅保留.*纹理|图形纹理|写着|印着|刻着|字样是'
+$textDirections = @($directionLines | Where-Object { $_ -match $textObjectPattern })
+if ($textDirections.Count) {
+    if (-not @($textDirections | Where-Object { $_ -notmatch $textStatePattern }).Count) {
         $textStateStatus = 'PRESENT'
     }
     else {
         $textStateStatus = 'MISSING'
-        Add-Warning 'TEXT_STATE_MISSING: Prompt mentions a text-bearing object but does not state its visible text/readability state.'
+        Add-Warning 'TEXT_STATE_MISSING: A shot directs attention to writing. Check which characters the viewer needs to read.'
     }
 }
 
 $lightingPattern = '主光|辅光|轮廓光|侧逆光|逆光|顶光|侧光|实用光|伦勃朗光|柔光|硬光|环境光|明暗对比|窗光|天光|冷光|暖光'
-$globalLightingPattern = '全局光线基线|全局光线|整体光线基线|场景光线基线|全局保持'
-$localLightingPattern = '镜头局部光线|局部布光|局部光线|局部调整|镜头局部'
-$sceneBlocksText = ([regex]::Matches($promptBodyText, '(?m)^【场景】[^\r\n]*(?:\r?\n(?![【#*]).+)*') | ForEach-Object { $_.Value }) -join "`n"
-$localLightLinesText = ([regex]::Matches($promptBodyText, '(?m)^(?:光影：|环境场与情绪光影：|\d+(?:\.\d+)?-\d+(?:\.\d+)?秒(?:｜[^：:\r\n]+)?[：:])[^\r\n]*') | ForEach-Object { $_.Value }) -join "`n"
-
-if ($promptBodyText -match $lightingPattern) {
-    $hasGlobalLighting = ($promptBodyText -match $globalLightingPattern) -or ($sceneBlocksText -match "$lightingPattern|色调|暗调|亮调|明暗")
-    $hasLocalLighting = ($promptBodyText -match $localLightingPattern) -or ($localLightLinesText -match "$lightingPattern|阴影|提亮|暗沉|泛光")
-    if ($hasGlobalLighting -and $hasLocalLighting) {
-        $lightingLayerStatus = 'PRESENT'
-    }
-    else {
-        $lightingLayerStatus = 'INCOMPLETE'
-        if (-not $hasGlobalLighting) {
-            Add-Warning 'LIGHTING_GLOBAL_LAYER_MISSING: Prompt uses lighting terms but does not identify the continuous-scene global lighting baseline in 【场景】.'
-        }
-        if (-not $hasLocalLighting) {
-            Add-Warning 'LIGHTING_LOCAL_LAYER_MISSING: Prompt uses lighting terms but does not identify shot-level local lighting.'
-        }
-    }
+$unquotedBody = Get-UnquotedDirections $promptBodyText
+if ($unquotedBody -match $lightingPattern) {
+    $lightingLayerStatus = 'MANUAL'
 }
 
 $liveActionPattern = '真人|实拍|live[ -]?action|纪录片质感|Alexa'
-$cgPattern = '3D|CG|三维|动画|模型|光线追踪|ray tracing|render'
+$cgPattern = '3D|\bCG(?:I)?\b|三维渲染|动画渲染|光线追踪|ray tracing|render'
 $digitalCapturePattern = 'Alexa|数字摄影|数字摄像|大画幅数字'
 $filmTexturePattern = 'Kodak|5219|35mm|胶片颗粒|Film Grain|电影胶片'
-$hasLiveAction = $promptBodyText -match $liveActionPattern
-$hasCG = $promptBodyText -match $cgPattern
-$hasDigitalCapture = $promptBodyText -match $digitalCapturePattern
-$hasFilmTexture = $promptBodyText -match $filmTexturePattern
-$hasPhysicalBridge = $promptBodyText -match '后期|模拟|仿|风格化|物理可行|physically plausible|不混用|仅作质感'
+$hasLiveAction = $unquotedBody -match $liveActionPattern
+$hasCG = $unquotedBody -match $cgPattern
+$hasDigitalCapture = $unquotedBody -match $digitalCapturePattern
+$hasFilmTexture = $unquotedBody -match $filmTexturePattern
+$hasPhysicalBridge = $unquotedBody -match '后期|模拟|仿|风格化|物理可行|physically plausible|不混用|仅作质感'
 if (($hasLiveAction -and $hasCG -and -not $hasPhysicalBridge) -or ($hasDigitalCapture -and $hasFilmTexture -and -not $hasPhysicalBridge)) {
     $stylePhysicalStatus = 'RISK'
     Add-Warning 'STYLE_PHYSICAL_MIX: Check live-action, CG/rendering, digital-capture, and film-texture terms; distinguish capture source from simulated post texture and do not silently rewrite user-fixed style words.'
@@ -397,6 +399,17 @@ for ($segmentIndex = 0; $segmentIndex -lt $segmentRanges.Count; $segmentIndex++)
     $segmentBody = $prompt.Substring($segmentMatch.Index + $segmentMatch.Length, $segmentEndIndex - $segmentMatch.Index - $segmentMatch.Length)
     $prefixMatchInSeg = [regex]::Match($segmentBody, '(?m)^整段视频(?:默认)?无文字无字幕')
     $preamble = if ($prefixMatchInSeg.Success) { $segmentBody.Substring(0, $prefixMatchInSeg.Index) } else { $segmentBody }
+    $prefixes = [regex]::Matches($segmentBody, '(?m)^整段视频(?:默认无文字无字幕；剧本明确要求的剧情内文字除外。|无文字无字幕。)[ \t]*\r?$')
+    if ($prefixes.Count -ne 1) {
+        Add-Failure "SEGMENT_PREFIX_COUNT: $segmentId"
+    }
+    if ($ExpectedStylePrefix -and $prefixes.Count -eq 1) {
+        $afterPrefix = $segmentBody.Substring($prefixes[0].Index + $prefixes[0].Length).TrimStart()
+        $expectedStyle = $ExpectedStylePrefix.Replace("`r`n", "`n")
+        if (-not $afterPrefix.Replace("`r`n", "`n").StartsWith($expectedStyle, [StringComparison]::Ordinal)) {
+            Add-Failure "Explicit style prefix missing or changed after the no-subtitle line: $segmentId"
+        }
+    }
 
     $numberLines = [regex]::Matches($segmentBody, '(?m)^提示词编号[：:][^\r\n]*')
     $expectedNumber = '{0}-{1}{2}' -f $segmentMatch.Groups['episode'].Value, [int]$segmentMatch.Groups['sequence'].Value, $segmentMatch.Groups['suffix'].Value
@@ -414,6 +427,23 @@ for ($segmentIndex = 0; $segmentIndex -lt $segmentRanges.Count; $segmentIndex++)
     if ($segmentShots.Count -eq 0) {
         Add-Failure "No timed shots found in segment $segmentId."
         continue
+    }
+    $segmentHeader = $prompt.Substring($segmentMatch.Index, $segmentShots[0].Index - $segmentMatch.Index)
+    $lastHeaderIndex = -1
+    foreach ($sectionName in @('场景','镜头时间轴')) {
+        $sectionPattern = '(?m)^【' + $sectionName + '】'
+        $inHeader = [regex]::Match($segmentHeader, $sectionPattern)
+        # Historic single-shot exports can establish the location inside the visual field.
+        # A missing scene label alone does not prove that the independently generated shot lacks a setting.
+        if ($sectionName -eq '场景' -and -not [regex]::IsMatch($segmentBody, $sectionPattern)) {
+            Add-Warning "SCENE_CONTEXT_REVIEW: $segmentId has no separate scene header. Read the shot's actual setting."
+            continue
+        }
+        if (-not $inHeader.Success -or $inHeader.Index -le $lastHeaderIndex -or [regex]::Matches($segmentBody, $sectionPattern).Count -ne 1) {
+            Add-Failure "SEGMENT_SECTION: $segmentId $sectionName"
+        } else {
+            $lastHeaderIndex = $inHeader.Index
+        }
     }
 
     $previousEnd = 0.0
@@ -437,6 +467,17 @@ for ($segmentIndex = 0; $segmentIndex -lt $segmentRanges.Count; $segmentIndex++)
             $hasCinematicField = $block -match '(?m)^(?:整体画面|绝对主体与物理动势|环境场与情绪光影|摄影机调度|时间轴与状态演变|美学介质与底层渲染)：'
             $shotFormat = if ($hasCinematicField) { 'CINEMATIC_6' } else { 'FIVE_LINE' }
             $fields = if ($hasCinematicField) { $cinematicFields } else { $fiveFields }
+            # Only the canonical sound field owns tagged original speech. Quoted prop copy
+            # and plain visual instructions are allowed, including a label quoting studio syntax.
+            foreach ($visual in [regex]::Matches($block, '(?m)^(?:画面|运镜|光影|音效|整体画面|绝对主体与物理动势|环境场与情绪光影|摄影机调度|美学介质与底层渲染)：[^\r\n]*')) {
+                foreach ($quote in [regex]::Matches($visual.Value, '「[^」]*」|“[^”]*”|"[^"]*"')) {
+                    if (-not $quote.Value.StartsWith('「')) { continue }
+                    $cue = $visual.Value.Substring(0, $quote.Index)
+                    if ($cue -match '@[\p{L}\p{N}·_.-]+(?:[（(](?:对白|OS|旁白|画外音|画外声)[^）)\r\n]*[）)])?\s*$') {
+                        Add-Failure "VOICE_FIELD_MISPLACED: $shotLabel"
+                    }
+                }
+            }
             $lastFieldAt = -1
             foreach ($field in $fields) {
                 $fieldMatches = [regex]::Matches($block, "(?m)^$([regex]::Escape($field))")
@@ -447,7 +488,11 @@ for ($segmentIndex = 0; $segmentIndex -lt $segmentRanges.Count; $segmentIndex++)
                 elseif ($fieldMatches[0].Index -lt $lastFieldAt) {
                     Add-Failure "FIELD_ORDER: $field in $shotLabel"
                 }
-                else { $lastFieldAt = $fieldMatches[0].Index }
+                else {
+                    $lastFieldAt = $fieldMatches[0].Index
+                    $fieldText = [regex]::Match($block.Substring($lastFieldAt + $field.Length), '^[^\r\n]*').Value
+                    if ([string]::IsNullOrWhiteSpace($fieldText)) { Add-Failure "EMPTY_FIELD: $field in $shotLabel" }
+                }
             }
             if (-not $hasCinematicField) {
                 $soundLine = [regex]::Match($block, '(?m)^音效：[^\r\n]*').Value
@@ -562,28 +607,26 @@ if ($promptBodyText.Contains('`r`n')) {
 }
 
 $compactLinePattern = '^\d+(?:\.\d+)?-\d+(?:\.\d+)?秒(?:｜[^：:]+)?[：:]'
-$relativePattern = '承接上一镜|保持上一段状态|同上|位置不变|继续前一动作|供下一段续接'
-$continuityConstraintRelativePattern = '承接上一镜|保持上一段状态|同上|继续前一动作|供下一段续接'
+$relativePattern = '承接上一镜|保持上一段状态|继续前一动作|供下一段续接|按分镜锚点|由模型自行理解|(?:^|[：:，,。；;、】\s])(?:其余(?:内容)?|其他|构图|姿态|人物|站位|机位|道具|光影|动作)?同上(?=$|[，,。；;、\s])'
 $bodyCheckLines = $promptBodyText -split "`r?`n" | Where-Object {
     $_ -match $compactLinePattern -or $_ -match '^(?:【场景】|【人物】|@[^\r\n]+|整体画面：|绝对主体与物理动势：|环境场与情绪光影：|摄影机调度：|时间轴与状态演变：|美学介质与底层渲染：|画面：|运镜：|光影：|台词：|音效：)'
 }
-foreach ($line in $bodyCheckLines) {
-    if ($line -match $relativePattern) {
-        Add-Failure "Relative continuity instruction found: $line"
-    }
-}
-$continuityLines = $promptBodyText -split "`r?`n" | Where-Object { $_ -match '^【连续性限制】' }
-foreach ($line in $continuityLines) {
-    if ($line -match $continuityConstraintRelativePattern) {
+$continuityLines = [regex]::Matches($promptBodyText, '(?ms)^【连续性限制】.*?(?=^【|^#|\z)') | ForEach-Object { $_.Value }
+foreach ($line in @($bodyCheckLines) + @($continuityLines)) {
+    $direction = Get-UnquotedDirections $line -KeepQuotedDirection
+    # A visible subject can stay still within a shot. A whole field that supplies
+    # only "position unchanged" leaves its generation without a usable position.
+    if ($direction -match $relativePattern -or $direction -match '(?:[：:]|】)\s*(?:人物|主体|机位)?位置不变[。.]?\s*$') {
         Add-Failure "Relative continuity instruction found: $line"
     }
 }
 
 $cameraLines = $bodyCheckLines | Where-Object { $_ -match '^(?:摄影机调度|运镜|画面|整体画面)：' -or $_ -match $compactLinePattern }
 foreach ($line in $cameraLines) {
-    $mentionsOverShoulder = ($line -match '过肩|肩后')
-    $explicitlyNoOverShoulder = ($line -match '不设置.*过肩|无肩前景|不设置前景过肩|非过肩')
-    if ($mentionsOverShoulder -and (-not $explicitlyNoOverShoulder) -and ($line -notmatch '左肩|右肩|左后肩|右后肩')) {
+    $direction = Get-UnquotedDirections $line
+    $mentionsOverShoulder = ($direction -match '过肩(?:镜|拍|构图|视角|反打|机位|画面)|(?:^|[：:，,；;])\s*过肩(?:[。；;，,]|$)|肩后(?:方)?(?:拍|看向|取景)')
+    $explicitlyNoOverShoulder = ($direction -match '不设置.*过肩|无肩前景|不设置前景过肩|非过肩|不用过肩')
+    if ($mentionsOverShoulder -and (-not $explicitlyNoOverShoulder) -and ($direction -notmatch '左肩|右肩|左后肩|右后肩')) {
         Add-Warning "Over-shoulder camera line does not name left/right shoulder: $line"
     }
 }
@@ -623,15 +666,17 @@ foreach ($shot in $shotRecords) {
     if ($AspectRatio -eq '9:16') {
         $visualText = Get-TrialVisualField $shot
 
-        $isEmptyOrPropShot = ($shot.Block -match '本镜头无人物|画面无人物|空镜|纯手部|道具特写')
-        if (($spoken.Count -gt 0) -and (-not $isEmptyOrPropShot) -and ($shot.Block -notmatch '【表情与口型】')) {
-            Add-Warning "FACIAL_LIPSYNC_MISSING_9X16: 9:16 dialogue shot $($shot.Label) is missing 【表情与口型】."
+        $isEmptyOrPropShot = ($visualText -match '本镜头无人物|画面无人物|空镜|纯手部|道具特写|只(?:拍|见|露)[^，。；]{0,5}(?:手|背影)|双手特写')
+        $visibleFace = $visualText -match '脸部|面部|脸颊|嘴唇|双唇|眼睛|双眼|眉头|正脸|清晰人脸'
+        $mouthAction = $visualText -match '【表情与口型】|口型|嘴型|开口|合唇|闭唇|抿唇|张嘴|嘴(?:唇)?[^，。；]{0,6}(?:合|闭|开|抿|动)|双唇[^，。；]{0,6}(?:合|闭|开|抿|动)'
+        if (($spoken.Count -gt 0) -and $visibleFace -and (-not $isEmptyOrPropShot) -and (-not $mouthAction)) {
+            Add-Warning "FACIAL_LIPSYNC_MISSING_9X16: $($shot.Label) names a visible face and carries speech. Check whose mouth is visible and what it does."
         }
 
-        $isWideShot = ($shot.Block -match '全景|大全景')
-        $isOverShoulder = ($shot.Block -match '过肩|左肩后方|右肩后方')
-        $hasTimecodedCutaway = ($shot.Block -match '(?:^|[^*])\d+(?:\.\d+)?-\d+(?:\.\d+)?秒[：:]')
-        $explicitlySingleFace = ($shot.Block -match '仅1张清晰人脸|一张清晰人脸|不露脸|不含脸|背影|肩背|单人反应|单人近景|单人中近景|单人特写')
+        $isWideShot = ($visualText -match '全景|大全景')
+        $isOverShoulder = ($visualText -match '过肩|左肩后方|右肩后方')
+        $hasTimecodedCutaway = ($visualText -match '(?:^|[^*])\d+(?:\.\d+)?-\d+(?:\.\d+)?秒[：:]')
+        $explicitlySingleFace = ($visualText -match '仅1张清晰人脸|一张清晰人脸|不露脸|不含脸|背影|肩背|单人反应|单人近景|单人中近景|单人特写')
         if ((-not $isWideShot) -and (-not $isOverShoulder) -and (-not $isEmptyOrPropShot) -and (-not $explicitlySingleFace) -and (-not $hasTimecodedCutaway)) {
             $onScreenText = $visualText -replace '[（(][^）)\r\n]*(?:不出画|未入画|画外)[^）)\r\n]*[）)]', ''
             $onScreenText = $onScreenText -replace '画外(?:的|方向)?@[A-Za-z0-9\p{IsCJKUnifiedIdeographs}·_-]+', ''
@@ -657,14 +702,6 @@ foreach ($expectedAbsent in @($ExpectedAbsentShotId)) {
     $present = @($shotRecords | Where-Object { $_.BaseId -eq $absentId })
     if ($present.Count -gt 0) {
         Add-Failure "Expected shot id is still present: $absentId"
-    }
-}
-
-if ($ExpectedStylePrefix) {
-    $escapedStyle = [regex]::Escape($ExpectedStylePrefix) -replace '\\r\\n|\\n|\\r', '\r?\n'
-    $styleCount = [regex]::Matches($promptBodyText, $escapedStyle).Count
-    if ($styleCount -ne $segmentMatches.Count) {
-        Add-Failure "Explicit style prefix count expected $($segmentMatches.Count), got $styleCount."
     }
 }
 
@@ -776,6 +813,7 @@ if ($entityBaselineText -or $ExpectedEntity) {
 }
 
 $formatLabel = if ($detectedFormats.Count -eq 1) { @($detectedFormats)[0] } elseif ($detectedFormats.Count -gt 1) { 'MIXED' } else { 'UNKNOWN' }
+Write-Output 'SEMANTIC_REVIEW=MANUAL CHECKS=locked_shot_intent,subject_hand_prop,generated_segment_handoff,staging_and_cut'
 Write-Output "SEGMENTS=$($segmentMatches.Count) FORMAT=$formatLabel MAX_SEGMENT=$maxSegment SELECTED_MAX=$MaxSegmentSeconds ASPECT_RATIO=$AspectRatio TOTAL=$segmentTotal"
 Write-Output "SHOTS=$($shotMatches.Count) TIMELINE_TOTAL=$timelineTotal PREFIXES=$prefixCount CANONICAL_PREFIXES=$canonicalPrefix LEGACY_PREFIXES=$legacyPrefix TIME_GRANULARITY=$timeGranularityStatus ENTITY_AUDIT=$entityAuditStatus TEXT_STATE=$textStateStatus LIGHTING_LAYERS=$lightingLayerStatus STYLE_PHYSICAL=$stylePhysicalStatus"
 
