@@ -1,0 +1,17 @@
+{
+  "shots": [
+    {"id":"1-01","excerpt":"木盒搁在柜台上，盒盖扣紧，盒内完全不可见。店员拇指搭在扣片下沿。"},
+    {"id":"1-02","excerpt":"斜俯拍。拇指挑开扣片，手指顺势抬起盒盖。盒盖打开，三枚铜章在盒底并排露出。"},
+    {"id":"1-03","excerpt":"插入右端一枚铜章的特写，其余两枚留在画外。盒盖仍开着，靠在后沿。"}
+  ],
+  "cuts": [
+    {"from":"1-01","to":"1-02","mode":"movement","checks":[
+      {"field":"prop_state","out":["闭合","盒盖扣紧"],"in":["打开","盒盖打开"]},
+      {"field":"visible_count","out":[0,"盒内完全不可见"],"in":[3,"三枚铜章在盒底并排露出"]}
+    ],"bridge":{"side":"in","cue":"拇指挑开扣片，手指顺势抬起盒盖","changes":["prop_state","visible_count"]}},
+    {"from":"1-02","to":"1-03","mode":"insert","checks":[
+      {"field":"prop_state","out":["打开","盒盖打开"],"in":["打开","盒盖仍开着"]},
+      {"field":"visible_count","out":[3,"三枚铜章在盒底并排露出"],"in":[1,"右端一枚铜章的特写"]}
+    ],"bridge":{"side":"in","cue":"插入右端一枚铜章的特写，其余两枚留在画外","changes":["visible_count"]}}
+  ]
+}

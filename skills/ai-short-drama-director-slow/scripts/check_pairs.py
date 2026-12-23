@@ -4,14 +4,14 @@ from pathlib import Path
 import sys
 
 
+VIEW = {'visibility', 'visible_count'}
+FIELDS = {'blocking', 'screen', 'axis', 'gaze', 'action', 'prop', 'prop_state', 'place'} | VIEW
 CHANGES = {
-    'continuous': set(), 'insert': set(),
-    'movement': {'blocking', 'gaze', 'action', 'prop'},
-    'reaxis': {'screen', 'axis', 'gaze'},
-    'ellipsis': {'blocking', 'screen', 'axis', 'gaze', 'action', 'prop', 'place'},
-    'new_scene': {'blocking', 'screen', 'axis', 'gaze', 'action', 'prop', 'place'},
+    'continuous': set(), 'insert': VIEW,
+    'movement': {'blocking', 'gaze', 'action', 'prop', 'prop_state'} | VIEW,
+    'reaxis': {'screen', 'axis', 'gaze'} | VIEW,
+    'ellipsis': FIELDS, 'new_scene': FIELDS,
 }
-FIELDS = set.union(*CHANGES.values())
 
 
 def require(condition, message):
@@ -48,7 +48,11 @@ def check_pair(left, right, cut):
             if value is None:
                 require(text_value(cue), 'UNKNOWN_REASON'); unknown.add(field)
             else:
-                require(text_value(value) and cue_in(cue, shot['excerpt']), 'MISSING_SHOT_CUE')
+                if field == 'visible_count':
+                    require(type(value) is int and value >= 0, 'VISIBLE_COUNT_MUST_BE_NONNEGATIVE_INTEGER')
+                else:
+                    require(text_value(value), 'MISSING_SHOT_CUE')
+                require(cue_in(cue, shot['excerpt']), 'MISSING_SHOT_CUE')
             values.append(value)
         if None not in values and values[0] != values[1]:
             changed.add(field)
