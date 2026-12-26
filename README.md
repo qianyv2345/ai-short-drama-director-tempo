@@ -9,6 +9,18 @@
 
 两版共用[高级导演 trial.2](https://github.com/qianyv2345/ai-advanced-short-drama-director-skill/commit/ad2f3d8b4e4f7abf069ecb6c520a3896eb1d2b02)的导演规则和审核工具。写工作室制作稿时，按指定范围核对原声、说话人和声音类型。只要模型输入框正文时，单独核对正文中的引文。审稿可保留固定机位和静止表演，有具体问题才局部改稿。快版在此基础上另查镜长和对白时间窗。[制作稿审核](skills/ai-short-drama-director-slow/references/studio-audit.md) · [改稿复核](skills/ai-short-drama-director-slow/references/editorial-review.md)
 
+## 生成前自动查资产
+
+快慢版在写分镜、首帧或视频提示词前，都会先查**当前项目的资产目录、清单和本轮附件**。无需指定清单格式。人物、造型、场景和道具分别匹配，已有描述优先，缺项才取剧本。比如人物卡写藏青短外套，剧本写红外套，画面用藏青色。若同场的铜哨没有资产，就沿用剧本里的铜哨。台词、动作顺序和换装时机仍按剧本。
+
+也可以从仓库根目录单独查看候选文件。下例中的路径和名称换成自己的项目即可。
+
+```text
+python -B -X utf8 skills/ai-short-drama-director-slow/scripts/find_assets.py "项目根目录" 林乔 小乔 旧车站 铜哨
+```
+
+脚本只读本地文件，按文件名和常见文本清单查找。图片内容、非文本表格和本轮附件由技能另行查看。匹配只用于撰写提示词，不会上传或绑定平台素材。详见[两版共用的资产核对流程](skills/ai-short-drama-director-slow/references/asset-check.md)。
+
 ## 动作、表演与生成复盘
 
 两版都在写镜头前按需做[画面排练](skills/ai-short-drama-director-slow/references/visual-rehearsal.md)。参考图里有什么、演员此刻能做什么、观众何时才看见，分别判断。保留现有五行、单行、六字段和纯输入框格式。
@@ -17,7 +29,7 @@
 - 慢版把[留白](skills/ai-short-drama-director-slow/references/performance-beats.md)放在人物真正开始等待的时刻，保留有意义的不动和未决的选择。
 - 有争议的接点可分开核对[物件状态与画面可见数量](skills/ai-short-drama-director-slow/references/pair-check.md)。遇到生成偏差，按[对应稿和片内时间](skills/ai-short-drama-director-slow/references/editorial-review.md#按生成片段找第一次偏差)找第一次偏差，保留拍对的部分。
 
-在仓库根目录运行 `python -B -m unittest discover -s tests` 可检查动作时间窗和接点核对器。测试使用原创文字样例，实际画面和声音需另行复核。
+在仓库根目录运行 `python -B -m unittest discover -s tests` 可检查资产查找、动作时间窗和接点核对器。已安装 PowerShell 7 时还会测试场景和道具的 @ 标记能否与出镜人物区分。测试使用原创样例，实际画面和声音需另行复核。
 
 ## 安装
 

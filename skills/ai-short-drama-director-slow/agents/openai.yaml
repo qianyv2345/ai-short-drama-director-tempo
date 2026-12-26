@@ -1,3 +1,3 @@
 interface:
   display_name: "AI 短剧导演｜慢节奏"
-  short_description: "慢版分镜与视频提示词，安排视线、停顿和听者回应，按生成画面修镜。"
+  short_description: "慢版分镜与视频提示词。先查项目资产，再安排视线、停顿和听者回应，按生成画面修镜。"

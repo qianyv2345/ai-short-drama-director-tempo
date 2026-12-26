@@ -13,12 +13,12 @@ function Get-TrialVisualField($Shot) {
 }
 
 function Get-TrialRolePattern($Roles) {
-    $alternatives = @($Roles | Sort-Object Length -Descending | ForEach-Object { [regex]::Escape($_) })
-    if ($alternatives.Count -eq 0) { return $null }
-    return '(?<at>@?)(?<role>' + ($alternatives -join '|') + ')'
+    $alternatives = Get-KnownTagPattern $Roles
+    if (-not $alternatives) { return $null }
+    return '(?<at>@?)(?<role>' + $alternatives + ')'
 }
 
-function Test-TrialCastAndVoice([string]$CastPath, $Shots, $Segments) {
+function Test-TrialCastAndVoice([string]$CastPath, $Shots, $Segments, [string[]]$NonCastTags) {
     $contract = @{}
     $rosters = @{}
     $pool = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -64,9 +64,26 @@ function Test-TrialCastAndVoice([string]$CastPath, $Shots, $Segments) {
         }
     }
     $pattern = Get-TrialRolePattern $pool
+    $assets = @(Split-EntityInputs $NonCastTags)
+    if ($assets.Count) {
+        foreach ($asset in $assets) {
+            if ($pool.Contains($asset)) { Add-Failure "CAST_ASSET_COLLISION: @$asset" }
+        }
+        $tagPattern = '@(' + (Get-KnownTagPattern (@($pool) + $assets)) + ')'
+    }
     foreach ($shot in $Shots) {
         $item = if ($contract.ContainsKey($shot.BaseId)) { $contract[$shot.BaseId] } else { $null }
         $visual = Get-TrialVisualField $shot
+        if ($assets.Count) {
+            # Only filter confirmed non-cast tags for cast and face checks.
+            # Dialogue and the source entity audit still read the complete shot.
+            $visual = [regex]::Replace($visual, $tagPattern, {
+                param($tag)
+                if ($assets -ccontains $tag.Groups[1].Value) { return ' ' }
+                return $tag.Value
+            })
+        }
+        $shot.CastVisual = $visual
         $visibleMentions = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         if ($pattern) {
             foreach ($hit in [regex]::Matches($visual,$pattern)) {

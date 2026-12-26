@@ -30,7 +30,9 @@
 
     [string]$ExpectedDialoguePath,
 
-    [string]$VisibleCastPath
+    [string]$VisibleCastPath,
+
+    [string[]]$NonCastAsset
 )
 
 $ErrorActionPreference = 'Stop'
@@ -122,6 +124,12 @@ function Test-IgnoredEntity([string]$Value, [string[]]$IgnoredList) {
     return $false
 }
 
+function Get-KnownTagPattern($Names) {
+    # Match the longest tag first: @简禾的木盘 alone does not establish @简禾.
+    $parts = @($Names | Sort-Object Length -Descending | ForEach-Object { [regex]::Escape($_) })
+    return ($parts -join '|')
+}
+
 function Get-EntitySet([string]$Text, [bool]$IncludeSpeakerLabels, [string[]]$KnownEntity) {
     $entities = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     $ignored = @(
@@ -138,21 +146,16 @@ function Get-EntitySet([string]$Text, [bool]$IncludeSpeakerLabels, [string[]]$Kn
         if (-not (Test-IgnoredEntity $known $ignored)) { $null = $knownPool.Add($known) }
     }
 
-    $knownValues = @($knownPool | Select-Object -Unique | Sort-Object Length -Descending)
-
-    foreach ($value in $knownValues) {
-        if ($Text -and $Text.Contains("@$value")) {
-            $null = $entities.Add($value)
-        }
-    }
-
-    $promptEntityPattern = '@([A-Za-z0-9\p{IsCJKUnifiedIdeographs}·_-]{1,16})'
+    $tags = Get-KnownTagPattern $knownPool
+    $token = '[A-Za-z0-9\p{IsCJKUnifiedIdeographs}·_-]{1,16}'
+    if ($tags) { $token = $tags + '|' + $token }
+    $promptEntityPattern = '@(' + $token + ')'
     foreach ($match in [regex]::Matches($Text, $promptEntityPattern)) {
         $rawValue = Normalize-Entity $match.Groups[1].Value
-        $isKnownPrefix = @($knownValues | Where-Object {
-            ($rawValue.Length -ge $_.Length) -and $rawValue.StartsWith($_, [System.StringComparison]::Ordinal)
-        }).Count -gt 0
-        if ($isKnownPrefix) { continue }
+        if ($knownPool.Contains($rawValue)) {
+            $null = $entities.Add($rawValue)
+            continue
+        }
 
         $value = Strip-EntitySuffix $rawValue
         if (-not (Test-IgnoredEntity $value $ignored)) {
@@ -557,6 +560,7 @@ for ($segmentIndex = 0; $segmentIndex -lt $segmentRanges.Count; $segmentIndex++)
             Segment  = $segmentIndex
             SegmentSeconds = $seconds
             Block    = $block
+            CastVisual = $null
             BaseId   = $baseId
             Format   = $shotFormat
         })
@@ -641,7 +645,7 @@ $promptDialogueList = [System.Collections.Generic.List[string]]::new()
 $promptDialogueRecords = [System.Collections.Generic.List[object]]::new()
 . (Join-Path $PSScriptRoot 'trial_cast_voice.ps1')
 try {
-    Test-TrialCastAndVoice $VisibleCastPath $shotRecords $segmentRanges
+    Test-TrialCastAndVoice $VisibleCastPath $shotRecords $segmentRanges $NonCastAsset
 }
 catch {
     Add-Failure "TRIAL_CONTRACT: $($_.Exception.Message)"
@@ -664,7 +668,7 @@ foreach ($shot in $shotRecords) {
     }
 
     if ($AspectRatio -eq '9:16') {
-        $visualText = Get-TrialVisualField $shot
+        $visualText = $shot.CastVisual
 
         $isEmptyOrPropShot = ($visualText -match '本镜头无人物|画面无人物|空镜|纯手部|道具特写|只(?:拍|见|露)[^，。；]{0,5}(?:手|背影)|双手特写')
         $visibleFace = $visualText -match '脸部|面部|脸颊|嘴唇|双唇|眼睛|双眼|眉头|正脸|清晰人脸'
@@ -791,7 +795,7 @@ if ($entityBaselineText -or $ExpectedEntity) {
     foreach ($value in @(Split-EntityInputs $AllowedExtraEntity)) {
         if ($value) { $null = $allowedExtras.Add($value) }
     }
-    $promptEntities = Get-EntitySet $promptBodyText $false (@($sourceEntities) + @($allowedExtras) + @($trialVerifiedCast))
+    $promptEntities = Get-EntitySet $promptBodyText $false (@($sourceEntities) + @($allowedExtras) + @($trialVerifiedCast) + @($NonCastAsset))
 
     $extraEntities = @($promptEntities | Where-Object {
         (-not $sourceEntities.Contains($_)) -and (-not $allowedExtras.Contains($_))
